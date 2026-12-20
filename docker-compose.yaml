@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: gigindia-db
+    environment:
+      POSTGRES_DB: gigindia
+      POSTGRES_USER: gig
+      POSTGRES_PASSWORD: gig
+    ports:
+      - "5432:5432"
+    volumes:
+      - gigindia-data:/var/lib/postgresql/data
+
+volumes:
+  gigindia-data:

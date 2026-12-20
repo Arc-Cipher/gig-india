@@ -1,0 +1,216 @@
+package com.gigindia.app.orders.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gigindia.app.common.config.RazorpayProperties;
+import com.gigindia.app.common.exception.BadRequestException;
+import com.gigindia.app.common.exception.ConflictException;
+import com.gigindia.app.common.exception.ResourceNotFoundException;
+import com.gigindia.app.common.exception.UnauthorizedException;
+import com.gigindia.app.orders.domain.EscrowStatus;
+import com.gigindia.app.orders.domain.GigOrder;
+import com.gigindia.app.orders.domain.Payment;
+import com.gigindia.app.orders.domain.PaymentStatus;
+import com.gigindia.app.orders.dto.PaymentVerifyRequest;
+import com.gigindia.app.orders.dto.RazorpayOrderResponse;
+import com.gigindia.app.orders.repository.PaymentRepository;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.client.RestTemplate;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Talks to Razorpay directly over REST instead of the razorpay-java SDK.
+ * See build-order note: this was a deliberate call to avoid adding an unverified
+ * Maven dependency mid-build — swap to the SDK later if the team prefers it.
+ *
+ * Escrow here is conceptual, not a real held balance: RELEASED just marks the
+ * order as payable-out. Actual payout to the freelancer (RazorpayX) is out of
+ * scope for the prototype and is mocked.
+ */
+@Service
+@RequiredArgsConstructor
+public class PaymentService {
+
+    private static final String RAZORPAY_ORDERS_URL = "https://api.razorpay.com/v1/orders";
+    private static final String HMAC_SHA256 = "HmacSHA256";
+
+    private final PaymentRepository paymentRepository;
+    private final RazorpayProperties razorpayProperties;
+    private final OrderService orderService;
+    private final RestTemplate restTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Value("${app.payments.test-mode:false}")
+    private boolean testMode;
+
+    @Transactional
+    public RazorpayOrderResponse createRazorpayOrder(Long orderId) {
+        GigOrder order = orderService.getEntity(orderId);
+
+        paymentRepository.findByOrderId(orderId).ifPresent(p -> {
+            if (p.getStatus() == PaymentStatus.PAID) {
+                throw new ConflictException("This order has already been paid for");
+            }
+        });
+
+        long amountInPaise = order.getAmountInr().multiply(BigDecimal.valueOf(100)).longValueExact();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("amount", amountInPaise);
+        body.put("currency", "INR");
+        body.put("receipt", "order_" + order.getId() + "_" + UUID.randomUUID().toString().substring(0, 8));
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBasicAuth(razorpayProperties.getKeyId(), razorpayProperties.getKeySecret());
+
+        JsonNode response = restTemplate.exchange(
+                RAZORPAY_ORDERS_URL, HttpMethod.POST, new HttpEntity<>(body, headers), JsonNode.class
+        ).getBody();
+
+        if (response == null || !response.has("id")) {
+            throw new BadRequestException("Razorpay order creation failed");
+        }
+        String razorpayOrderId = response.get("id").asText();
+
+        Payment payment = new Payment();
+        payment.setOrder(order);
+        payment.setRazorpayOrderId(razorpayOrderId);
+        payment.setAmountInr(order.getAmountInr());
+        payment.setStatus(PaymentStatus.CREATED);
+        payment.setEscrowStatus(EscrowStatus.NOT_HELD);
+        paymentRepository.save(payment);
+
+        return new RazorpayOrderResponse(order.getId(), razorpayOrderId, amountInPaise, "INR",
+                razorpayProperties.getKeyId());
+    }
+
+    @Transactional
+    public void confirmTestPayment(Long orderId, Long clientId) {
+        if (!testMode) {
+            throw new BadRequestException("Local test payments are disabled");
+        }
+
+        GigOrder order = orderService.getEntity(orderId);
+        if (!order.getClient().getId().equals(clientId)) {
+            throw new UnauthorizedException("Only the client on this order can confirm payment");
+        }
+        if (order.getStatus() != com.gigindia.app.orders.domain.OrderStatus.PENDING_PAYMENT) {
+            throw new ConflictException("Only orders awaiting payment can use test payment");
+        }
+
+        Payment payment = paymentRepository.findByOrderId(orderId).orElseGet(Payment::new);
+        payment.setOrder(order);
+        payment.setRazorpayOrderId("local_test_order_" + orderId);
+        payment.setRazorpayPaymentId("local_test_payment_" + UUID.randomUUID());
+        payment.setRazorpaySignature("local_test_signature");
+        payment.setAmountInr(order.getAmountInr());
+        payment.setCurrency("INR");
+        payment.setStatus(PaymentStatus.PAID);
+        payment.setEscrowStatus(EscrowStatus.HELD);
+        paymentRepository.save(payment);
+
+        orderService.markPlaced(orderId);
+    }
+
+    /** Called by the frontend right after Razorpay Checkout's success handler fires. */
+    @Transactional
+    public void verifyAndCapture(Long orderId, PaymentVerifyRequest request) {
+        Payment payment = paymentRepository.findByOrderId(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
+
+        if (!payment.getRazorpayOrderId().equals(request.getRazorpayOrderId())) {
+            throw new BadRequestException("Razorpay order id mismatch");
+        }
+
+        String payload = request.getRazorpayOrderId() + "|" + request.getRazorpayPaymentId();
+        String expectedSignature = hmacSha256Hex(payload, razorpayProperties.getKeySecret());
+
+        if (!expectedSignature.equals(request.getRazorpaySignature())) {
+            payment.setStatus(PaymentStatus.FAILED);
+            throw new BadRequestException("Payment signature verification failed");
+        }
+
+        payment.setRazorpayPaymentId(request.getRazorpayPaymentId());
+        payment.setRazorpaySignature(request.getRazorpaySignature());
+        payment.setStatus(PaymentStatus.PAID);
+        payment.setEscrowStatus(EscrowStatus.HELD);
+
+        orderService.markPlaced(orderId);
+    }
+
+    /**
+     * Handles the Razorpay webhook (payment.captured etc.) as a backup path in case the
+     * frontend's verify call never fires (tab closed, network drop). Idempotent: if the
+     * payment is already PAID, this is a no-op.
+     */
+    @Transactional
+    public void handleWebhook(String rawBody, String signatureHeader) {
+        if (razorpayProperties.getWebhookSecret() == null || razorpayProperties.getWebhookSecret().isBlank()) {
+            throw new BadRequestException("Webhook secret not configured");
+        }
+        String expected = hmacSha256Hex(rawBody, razorpayProperties.getWebhookSecret());
+        if (!expected.equals(signatureHeader)) {
+            throw new BadRequestException("Invalid webhook signature");
+        }
+
+        try {
+            JsonNode root = objectMapper.readTree(rawBody);
+            String event = root.path("event").asText();
+            if (!"payment.captured".equals(event)) {
+                return; // ignore events we don't handle in the prototype
+            }
+            String razorpayOrderId = root.path("payload").path("payment").path("entity").path("order_id").asText();
+            String razorpayPaymentId = root.path("payload").path("payment").path("entity").path("id").asText();
+
+            Payment payment = paymentRepository.findByRazorpayOrderId(razorpayOrderId).orElse(null);
+            if (payment == null || payment.getStatus() == PaymentStatus.PAID) {
+                return; // unknown order, or already handled via the verify endpoint
+            }
+
+            payment.setRazorpayPaymentId(razorpayPaymentId);
+            payment.setStatus(PaymentStatus.PAID);
+            payment.setEscrowStatus(EscrowStatus.HELD);
+            orderService.markPlaced(payment.getOrder().getId());
+        } catch (Exception e) {
+            throw new BadRequestException("Could not process webhook payload: " + e.getMessage());
+        }
+    }
+
+    /** Called from OrderService.complete() once the client accepts delivery. */
+    @Transactional
+    public void releaseEscrow(Long orderId) {
+        Payment payment = paymentRepository.findByOrderId(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
+        payment.setEscrowStatus(EscrowStatus.RELEASED);
+        // TODO (phase 2): trigger an actual RazorpayX payout to the freelancer's linked account.
+    }
+
+    private String hmacSha256Hex(String data, String secret) {
+        try {
+            Mac mac = Mac.getInstance(HMAC_SHA256);
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), HMAC_SHA256));
+            byte[] hash = mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC computation failed", e);
+        }
+    }
+}
