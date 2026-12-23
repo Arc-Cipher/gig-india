@@ -37,7 +37,9 @@ public class BuyerProfileController {
 	}
 
 	@GetMapping("/{userId}")
-	public ApiResponse<BuyerProfileResponse> publicProfile(@PathVariable Long userId) {
-		return ApiResponse.success(buyerProfileService.getByUserId(userId));
+	public ApiResponse<BuyerProfileResponse> publicProfile(@AuthenticationPrincipal CustomUserDetails principal,
+															@PathVariable Long userId) {
+		Long requesterId = principal != null ? principal.getId() : null;
+		return ApiResponse.success(buyerProfileService.getByUserId(userId, requesterId));
 	}
 }

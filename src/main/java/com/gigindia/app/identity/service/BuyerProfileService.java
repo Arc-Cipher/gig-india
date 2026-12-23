@@ -38,15 +38,16 @@ public class BuyerProfileService {
 	}
 
 	@Transactional(readOnly = true)
-	public BuyerProfileResponse getByUserId(Long userId) {
+	public BuyerProfileResponse getByUserId(Long userId, Long requesterId) {
+		boolean isSelf = requesterId != null && requesterId.equals(userId);
 		return buyerProfileRepository.findByUserId(userId)
-				.map(BuyerProfileResponse::new)
+				.map(profile -> isSelf ? new BuyerProfileResponse(profile) : BuyerProfileResponse.publicView(profile))
 				.orElseGet(() -> {
 					User user = userRepository.findById(userId)
 							.orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 					BuyerProfile emptyProfile = new BuyerProfile();
 					emptyProfile.setUser(user);
-					return new BuyerProfileResponse(emptyProfile);
+					return isSelf ? new BuyerProfileResponse(emptyProfile) : BuyerProfileResponse.publicView(emptyProfile);
 				});
 	}
 
