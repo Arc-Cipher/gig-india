@@ -1,5 +1,6 @@
 package com.gigindia.app.communication.websocket;
 
+import com.gigindia.app.orders.repository.OrderRepository;
 import com.gigindia.app.security.jwt.JwtService;
 import io.jsonwebtoken.ExpiredJwtException;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import org.springframework.messaging.MessageDeliveryException;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -31,6 +33,8 @@ class JwtChannelInterceptorTest {
     private JwtService jwtService;
     @Mock
     private UserDetailsService userDetailsService;
+    @Mock
+    private OrderRepository orderRepository;
     @Mock
     private MessageChannel channel;
 
@@ -90,5 +94,47 @@ class JwtChannelInterceptorTest {
         StompHeaderAccessor accessor = StompHeaderAccessor.wrap(result);
         assertNotNull(accessor.getUser());
         assertEquals("alice@example.com", accessor.getUser().getName());
+    }
+
+    private Message<byte[]> subscribeMessage(String destination, String email) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
+        accessor.setLeaveMutable(true);
+        accessor.setDestination(destination);
+        if (email != null) {
+            accessor.setUser(new UsernamePasswordAuthenticationToken(email, null, List.of()));
+        }
+        return MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    }
+
+    @Test
+    void subscribeWithoutPrincipalIsRejected() {
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/orders/501/chat", null), channel));
+    }
+
+    @Test
+    void subscribeToOrderChatAllowsParticipantAndRejectsOutsider() {
+        when(orderRepository.isParticipant(501L, "alice@example.com")).thenReturn(true);
+        when(orderRepository.isParticipant(501L, "eve@example.com")).thenReturn(false);
+
+        assertNotNull(interceptor.preSend(subscribeMessage("/topic/orders/501/chat", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/orders/501/chat", "eve@example.com"), channel));
+    }
+
+    @Test
+    void subscribeAllowsOwnNotificationsQueueAndRejectsOtherDestinations() {
+        assertNotNull(interceptor.preSend(subscribeMessage("/user/queue/notifications", "alice@example.com"), channel));
+
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/user/bob@example.com/queue/notifications", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/queue/notifications", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/orders/*/chat", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/global", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(subscribeMessage("/topic/orders/501/chat/extra", "alice@example.com"), channel));
     }
 }
