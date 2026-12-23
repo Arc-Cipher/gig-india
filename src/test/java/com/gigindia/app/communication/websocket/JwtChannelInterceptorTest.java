@@ -137,4 +137,33 @@ class JwtChannelInterceptorTest {
         assertThrows(MessageDeliveryException.class,
                 () -> interceptor.preSend(subscribeMessage("/topic/orders/501/chat/extra", "alice@example.com"), channel));
     }
+
+    private Message<byte[]> sendMessage(String destination, String email) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SEND);
+        accessor.setLeaveMutable(true);
+        accessor.setDestination(destination);
+        if (email != null) {
+            accessor.setUser(new UsernamePasswordAuthenticationToken(email, null, List.of()));
+        }
+        return MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    }
+
+    @Test
+    void sendToBrokerDestinationsIsBlocked() {
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(sendMessage("/topic/orders/501/chat", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(sendMessage("/queue/notifications", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(sendMessage("/user/bob@example.com/queue/notifications", "alice@example.com"), channel));
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(sendMessage("/app/other", "alice@example.com"), channel));
+    }
+
+    @Test
+    void sendToAppOrderChatRequiresPrincipalAndAllowsValidDestination() {
+        assertThrows(MessageDeliveryException.class,
+                () -> interceptor.preSend(sendMessage("/app/orders/501/chat", null), channel));
+        assertNotNull(interceptor.preSend(sendMessage("/app/orders/501/chat", "alice@example.com"), channel));
+    }
 }

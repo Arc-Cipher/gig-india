@@ -5,7 +5,7 @@ import com.gigindia.app.communication.service.ChatService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageMapping;
-import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Controller;
 
 import java.security.Principal;
@@ -27,6 +27,9 @@ public class ChatWebSocketController {
     public void handleMessage(@DestinationVariable Long orderId,
                                ChatMessageRequest request,
                                Principal principal) {
+        if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
+            throw new AccessDeniedException("Authentication required");
+        }
         String senderEmail = principal.getName(); // == UserDetails.getUsername() == email
         chatService.send(orderId, senderEmail, request.getContent());
     }

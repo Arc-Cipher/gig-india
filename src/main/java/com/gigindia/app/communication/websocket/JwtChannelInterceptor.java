@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 public class JwtChannelInterceptor implements ChannelInterceptor {
 
     private static final Pattern ORDER_CHAT_TOPIC = Pattern.compile("^/topic/orders/(\\d+)/chat$");
+    private static final Pattern ORDER_CHAT_SEND = Pattern.compile("^/app/orders/(\\d+)/chat$");
     private static final String USER_NOTIFICATIONS_DEST = "/user/queue/notifications";
 
     private final JwtService jwtService;
@@ -50,8 +51,31 @@ public class JwtChannelInterceptor implements ChannelInterceptor {
             authenticateConnect(message, accessor);
         } else if (StompCommand.SUBSCRIBE.equals(accessor.getCommand())) {
             authorizeSubscribe(message, accessor);
+        } else if (StompCommand.SEND.equals(accessor.getCommand())) {
+            authorizeSend(message, accessor);
         }
         return message;
+    }
+
+    private void authorizeSend(Message<?> message, StompHeaderAccessor accessor) {
+        Principal principal = accessor.getUser();
+        if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
+            throw new MessageDeliveryException(message, "Authentication required to send messages");
+        }
+
+        String destination = accessor.getDestination();
+        if (destination == null || destination.isBlank()) {
+            throw new MessageDeliveryException(message, "Message destination is required");
+        }
+
+        if (destination.startsWith("/topic/") || destination.startsWith("/queue/") || destination.startsWith("/user/")) {
+            throw new MessageDeliveryException(message, "Clients may not send directly to broker destinations");
+        }
+
+        Matcher matcher = ORDER_CHAT_SEND.matcher(destination);
+        if (!matcher.matches()) {
+            throw new MessageDeliveryException(message, "Send destination not allowed");
+        }
     }
 
     private void authorizeSubscribe(Message<?> message, StompHeaderAccessor accessor) {
