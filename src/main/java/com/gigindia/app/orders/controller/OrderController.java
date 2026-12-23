@@ -66,8 +66,9 @@ public class OrderController {
     }
 
     @GetMapping("/{id}/deliveries")
-    public ApiResponse<List<DeliveryResponse>> deliveries(@PathVariable Long id) {
-        return ApiResponse.success(deliveryService.getForOrder(id));
+    public ApiResponse<List<DeliveryResponse>> deliveries(@AuthenticationPrincipal CustomUserDetails principal,
+                                                          @PathVariable Long id) {
+        return ApiResponse.success(deliveryService.getForOrder(id, principal.getId()));
     }
 
     @PostMapping("/{id}/request-revision")

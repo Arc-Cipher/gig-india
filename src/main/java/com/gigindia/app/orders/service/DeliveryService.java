@@ -12,6 +12,7 @@ import com.gigindia.app.orders.dto.RevisionRequestDto;
 import com.gigindia.app.orders.repository.DeliveryRepository;
 import com.gigindia.app.orders.repository.RevisionRequestRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,7 +49,12 @@ public class DeliveryService {
         return new DeliveryResponse(delivery);
     }
 
-    public List<DeliveryResponse> getForOrder(Long orderId) {
+    @Transactional(readOnly = true)
+    public List<DeliveryResponse> getForOrder(Long orderId, Long requesterId) {
+        GigOrder order = orderService.getEntity(orderId);
+        if (!order.getClient().getId().equals(requesterId) && !order.getFreelancer().getId().equals(requesterId)) {
+            throw new AccessDeniedException("Only the client or freelancer on this order can view deliveries");
+        }
         return deliveryRepository.findByOrderIdOrderByCreatedAtDesc(orderId).stream()
                 .map(DeliveryResponse::new).collect(Collectors.toList());
     }
