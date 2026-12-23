@@ -3,6 +3,9 @@ package com.gigindia.app.identity.service;
 import com.gigindia.app.common.exception.BadRequestException;
 import com.gigindia.app.common.exception.ResourceNotFoundException;
 import com.gigindia.app.common.exception.UnauthorizedException;
+import com.gigindia.app.files.domain.FileAsset;
+import com.gigindia.app.files.domain.FileCategory;
+import com.gigindia.app.files.repository.FileAssetRepository;
 import com.gigindia.app.identity.domain.FreelancerProfile;
 import com.gigindia.app.identity.domain.PortfolioItem;
 import com.gigindia.app.identity.domain.User;
@@ -11,6 +14,7 @@ import com.gigindia.app.identity.repository.FreelancerProfileRepository;
 import com.gigindia.app.identity.repository.PortfolioItemRepository;
 import com.gigindia.app.identity.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +32,7 @@ public class FreelancerProfileService {
     private final FreelancerProfileRepository profileRepository;
     private final PortfolioItemRepository portfolioItemRepository;
     private final UserRepository userRepository;
+    private final FileAssetRepository fileAssetRepository;
 
     /** Profiles are created lazily — first GET or PUT for a freelancer creates an empty one. */
     @Transactional
@@ -83,9 +88,20 @@ public class FreelancerProfileService {
     }
 
     @Transactional
-    public PortfolioItemResponse setPortfolioItemImage(Long userId, Long itemId, String imageUrl) {
+    public PortfolioItemResponse setPortfolioItemImage(Long userId, Long itemId, Long fileId) {
+        if (fileId == null) {
+            throw new BadRequestException("fileId is required");
+        }
         PortfolioItem item = getOwnedItem(userId, itemId);
-        item.setImageUrl(imageUrl);
+        FileAsset asset = fileAssetRepository.findById(fileId)
+                .orElseThrow(() -> new ResourceNotFoundException("File not found: " + fileId));
+        if (asset.getCategory() != FileCategory.PORTFOLIO_IMAGE) {
+            throw new BadRequestException("Only PORTFOLIO_IMAGE files can be attached to portfolio items");
+        }
+        if (asset.getOwnerUser() == null || !asset.getOwnerUser().getId().equals(userId)) {
+            throw new AccessDeniedException("This file does not belong to you");
+        }
+        item.setImageUrl("/api/files/" + asset.getId() + "/content");
         return new PortfolioItemResponse(item);
     }
 

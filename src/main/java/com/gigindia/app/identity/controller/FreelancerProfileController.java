@@ -51,9 +51,8 @@ public class FreelancerProfileController {
     public ApiResponse<PortfolioItemResponse> setPortfolioImage(@AuthenticationPrincipal CustomUserDetails principal,
                                                                 @PathVariable Long itemId,
                                                                 @RequestBody Map<String, Long> body) {
-        Long fileId = body.get("fileId");
-        String imageUrl = "/api/files/" + fileId + "/content";
-        return ApiResponse.success(profileService.setPortfolioItemImage(principal.getId(), itemId, imageUrl));
+        Long fileId = body != null ? body.get("fileId") : null;
+        return ApiResponse.success(profileService.setPortfolioItemImage(principal.getId(), itemId, fileId));
     }
 
     @GetMapping("/api/users/{userId}/portfolio")
