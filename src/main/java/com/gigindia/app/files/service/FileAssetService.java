@@ -11,7 +11,10 @@ import com.gigindia.app.identity.domain.User;
 import com.gigindia.app.identity.repository.UserRepository;
 import com.gigindia.app.marketplace.domain.Gig;
 import com.gigindia.app.marketplace.repository.GigRepository;
+import com.gigindia.app.orders.domain.GigOrder;
+import com.gigindia.app.orders.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -30,7 +33,8 @@ public class FileAssetService {
     private static final Map<FileCategory, Integer> MAX_PER_CATEGORY = Map.of(
             FileCategory.PORTFOLIO_IMAGE, 6,
             FileCategory.PORTFOLIO_DOC, 6,
-            FileCategory.GIG_IMAGE, 6
+            FileCategory.GIG_IMAGE, 6,
+            FileCategory.DELIVERY_FILE, 10
     );
 
     // Prototype-level guardrail so nobody accidentally fills the DB with huge blobs.
@@ -39,11 +43,15 @@ public class FileAssetService {
     private final FileAssetRepository fileAssetRepository;
     private final UserRepository userRepository;
     private final GigRepository gigRepository;
+    private final OrderRepository orderRepository;
 
     @Transactional
     public FileAssetResponse uploadUserFile(Long userId, FileCategory category, MultipartFile file) {
         if (category == FileCategory.GIG_IMAGE) {
             throw new BadRequestException("Use the gig upload endpoint for GIG_IMAGE");
+        }
+        if (category == FileCategory.DELIVERY_FILE) {
+            throw new BadRequestException("Use the order upload endpoint for DELIVERY_FILE");
         }
 
         User user = userRepository.findById(userId)
@@ -71,7 +79,7 @@ public class FileAssetService {
                 .orElseThrow(() -> new ResourceNotFoundException("Gig not found: " + gigId));
 
         if (!gig.getSeller().getId().equals(requesterId)) {
-            throw new UnauthorizedException("You do not own this gig");
+            throw new AccessDeniedException("You do not own this gig");
         }
 
         validateFile(file);
@@ -84,6 +92,26 @@ public class FileAssetService {
         return new FileAssetResponse(savedAsset);
     }
 
+    @Transactional
+    public FileAssetResponse uploadDeliveryFile(Long orderId, Long requesterId, MultipartFile file) {
+        GigOrder order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
+
+        if (!order.getFreelancer().getId().equals(requesterId)) {
+            throw new AccessDeniedException("Only the freelancer on this order can upload delivery files");
+        }
+
+        validateFile(file);
+        enforceLimit(fileAssetRepository.countByOrderIdAndCategory(orderId, FileCategory.DELIVERY_FILE),
+                FileCategory.DELIVERY_FILE);
+
+        FileAsset asset = buildAsset(file, FileCategory.DELIVERY_FILE);
+        asset.setOrder(order);
+        asset.setOwnerUser(order.getFreelancer());
+        FileAsset savedAsset = fileAssetRepository.save(asset);
+        return new FileAssetResponse(savedAsset);
+    }
+
     @Transactional(readOnly = true)
     public FileAsset getRawById(Long id) {
         return fileAssetRepository.findById(id)
@@ -91,7 +119,47 @@ public class FileAssetService {
     }
 
     @Transactional(readOnly = true)
-    public List<FileAssetResponse> getForUser(Long userId, FileCategory category) {
+    public FileAsset getAuthorizedById(Long id, Long requesterId) {
+        FileAsset asset = getRawById(id);
+        if (isPublicCategory(asset.getCategory())) {
+            return asset;
+        }
+        if (requesterId == null) {
+            throw new UnauthorizedException("Authentication required to access this file");
+        }
+        if (asset.getCategory() == FileCategory.PORTFOLIO_DOC) {
+            if (asset.getOwnerUser() == null || !asset.getOwnerUser().getId().equals(requesterId)) {
+                throw new AccessDeniedException("You do not have permission to access this file");
+            }
+            return asset;
+        }
+        if (asset.getCategory() == FileCategory.DELIVERY_FILE) {
+            GigOrder order = asset.getOrder();
+            if (order == null || (!order.getClient().getId().equals(requesterId)
+                    && !order.getFreelancer().getId().equals(requesterId))) {
+                throw new AccessDeniedException("You do not have permission to access this delivery file");
+            }
+            return asset;
+        }
+        throw new AccessDeniedException("You do not have permission to access this file");
+    }
+
+    @Transactional(readOnly = true)
+    public List<FileAssetResponse> getForUser(Long userId, FileCategory category, Long requesterId) {
+        if (category == FileCategory.GIG_IMAGE) {
+            throw new BadRequestException("Use the gig files endpoint for GIG_IMAGE");
+        }
+        if (category == FileCategory.DELIVERY_FILE) {
+            throw new BadRequestException("Use the order files endpoint for DELIVERY_FILE");
+        }
+        if (!isPublicCategory(category)) {
+            if (requesterId == null) {
+                throw new UnauthorizedException("Authentication required to list private files");
+            }
+            if (!userId.equals(requesterId)) {
+                throw new AccessDeniedException("You do not have permission to list these files");
+            }
+        }
         return fileAssetRepository.findByOwnerUserIdAndCategoryOrderByCreatedAtAsc(userId, category).stream()
                 .map(FileAssetResponse::new).collect(Collectors.toList());
     }
@@ -102,17 +170,43 @@ public class FileAssetService {
                 .map(FileAssetResponse::new).collect(Collectors.toList());
     }
 
+    @Transactional(readOnly = true)
+    public List<FileAssetResponse> getForOrder(Long orderId, Long requesterId) {
+        if (requesterId == null) {
+            throw new UnauthorizedException("Authentication required to list delivery files");
+        }
+        GigOrder order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
+        if (!order.getClient().getId().equals(requesterId) && !order.getFreelancer().getId().equals(requesterId)) {
+            throw new AccessDeniedException("You do not have permission to list delivery files for this order");
+        }
+        return fileAssetRepository.findByOrderIdAndCategoryOrderByCreatedAtAsc(orderId, FileCategory.DELIVERY_FILE).stream()
+                .map(FileAssetResponse::new).collect(Collectors.toList());
+    }
+
     @Transactional
     public void delete(Long fileId, Long requesterId) {
         FileAsset asset = getRawById(fileId);
 
         boolean isOwner = asset.getOwnerUser() != null && asset.getOwnerUser().getId().equals(requesterId);
         boolean isGigOwner = asset.getGig() != null && asset.getGig().getSeller().getId().equals(requesterId);
+        boolean isDeliveryFreelancer = asset.getCategory() == FileCategory.DELIVERY_FILE
+                && asset.getOrder() != null && asset.getOrder().getFreelancer().getId().equals(requesterId);
 
-        if (!isOwner && !isGigOwner) {
-            throw new UnauthorizedException("You do not own this file");
+        if (asset.getCategory() == FileCategory.DELIVERY_FILE) {
+            if (!isDeliveryFreelancer) {
+                throw new AccessDeniedException("You do not own this file");
+            }
+        } else if (!isOwner && !isGigOwner) {
+            throw new AccessDeniedException("You do not own this file");
         }
         fileAssetRepository.delete(asset);
+    }
+
+    public boolean isPublicCategory(FileCategory category) {
+        return category == FileCategory.AVATAR
+                || category == FileCategory.PORTFOLIO_IMAGE
+                || category == FileCategory.GIG_IMAGE;
     }
 
     private void enforceLimit(long currentCount, FileCategory category) {

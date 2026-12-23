@@ -39,10 +39,20 @@ public class FileAssetController {
         return ApiResponse.success("Uploaded", fileAssetService.uploadGigImage(gigId, principal.getId(), file));
     }
 
-    /** Serves the raw bytes — this is what an <img src> or <a href> should point at. Public: gig images and avatars need to render for anyone browsing. */
+    /** Delivery file — tied to an order, only the order's freelancer may upload. */
+    @PostMapping(value = "/orders/{orderId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<FileAssetResponse> uploadDeliveryFile(@AuthenticationPrincipal CustomUserDetails principal,
+                                                             @PathVariable Long orderId,
+                                                             @RequestParam("file") MultipartFile file) {
+        return ApiResponse.success("Uploaded", fileAssetService.uploadDeliveryFile(orderId, principal.getId(), file));
+    }
+
+    /** Serves raw bytes — public images are open; private documents and delivery files require authorization. */
     @GetMapping("/{id}/content")
-    public ResponseEntity<byte[]> content(@PathVariable Long id) {
-        FileAsset asset = fileAssetService.getRawById(id);
+    public ResponseEntity<byte[]> content(@AuthenticationPrincipal CustomUserDetails principal,
+                                          @PathVariable Long id) {
+        Long requesterId = principal != null ? principal.getId() : null;
+        FileAsset asset = fileAssetService.getAuthorizedById(id, requesterId);
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(asset.getContentType()))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + asset.getFileName() + "\"")
@@ -50,14 +60,22 @@ public class FileAssetController {
     }
 
     @GetMapping("/users/{userId}")
-    public ApiResponse<List<FileAssetResponse>> forUser(@PathVariable Long userId,
-                                                         @RequestParam FileCategory category) {
-        return ApiResponse.success(fileAssetService.getForUser(userId, category));
+    public ApiResponse<List<FileAssetResponse>> forUser(@AuthenticationPrincipal CustomUserDetails principal,
+                                                        @PathVariable Long userId,
+                                                        @RequestParam FileCategory category) {
+        Long requesterId = principal != null ? principal.getId() : null;
+        return ApiResponse.success(fileAssetService.getForUser(userId, category, requesterId));
     }
 
     @GetMapping("/gigs/{gigId}")
     public ApiResponse<List<FileAssetResponse>> forGig(@PathVariable Long gigId) {
         return ApiResponse.success(fileAssetService.getForGig(gigId));
+    }
+
+    @GetMapping("/orders/{orderId}")
+    public ApiResponse<List<FileAssetResponse>> forOrder(@AuthenticationPrincipal CustomUserDetails principal,
+                                                         @PathVariable Long orderId) {
+        return ApiResponse.success(fileAssetService.getForOrder(orderId, principal.getId()));
     }
 
     @DeleteMapping("/{id}")

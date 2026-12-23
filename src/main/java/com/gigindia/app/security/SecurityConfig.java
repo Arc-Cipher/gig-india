@@ -45,6 +45,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/reviews/**").permitAll() // Updated to HttpMethod.GET
+                        .requestMatchers(HttpMethod.GET, "/api/files/*/content", "/api/files/gigs/*", "/api/files/users/*").permitAll()
                         .anyRequest().authenticated()
                 )
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

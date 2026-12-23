@@ -13,9 +13,13 @@ public interface FileAssetRepository extends JpaRepository<FileAsset, Long> {
 
     List<FileAsset> findByGigIdAndCategoryOrderByCreatedAtAsc(Long gigId, FileCategory category);
 
+    List<FileAsset> findByOrderIdAndCategoryOrderByCreatedAtAsc(Long orderId, FileCategory category);
+
     long countByOwnerUserIdAndCategory(Long ownerUserId, FileCategory category);
 
     long countByGigIdAndCategory(Long gigId, FileCategory category);
+
+    long countByOrderIdAndCategory(Long orderId, FileCategory category);
 
     Optional<FileAsset> findFirstByOwnerUserIdAndCategory(Long ownerUserId, FileCategory category);
 }
