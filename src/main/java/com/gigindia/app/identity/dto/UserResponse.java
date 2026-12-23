@@ -1,10 +1,12 @@
 package com.gigindia.app.identity.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.gigindia.app.identity.domain.Role;
 import com.gigindia.app.identity.domain.User;
 import lombok.Getter;
 
 @Getter
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public class UserResponse {
 
     private final Long id;
@@ -15,11 +17,19 @@ public class UserResponse {
     private final Role role;
 
     public UserResponse(User user) {
+        this(user, true);
+    }
+
+    public UserResponse(User user, boolean includePrivateContact) {
         this.id = user.getId();
-        this.email = user.getEmail();
+        this.email = includePrivateContact ? user.getEmail() : null;
         this.fullName = user.getFullName();
-        this.phone = user.getPhone();
+        this.phone = includePrivateContact ? user.getPhone() : null;
         this.avatarUrl = user.getAvatarUrl();
         this.role = user.getRole();
+    }
+
+    public static UserResponse publicView(User user) {
+        return new UserResponse(user, false);
     }
 }

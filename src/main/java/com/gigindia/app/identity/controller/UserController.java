@@ -21,7 +21,9 @@ public class UserController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<UserResponse> getById(@PathVariable Long id) {
-        return ApiResponse.success(userService.getById(id));
+    public ApiResponse<UserResponse> getById(@AuthenticationPrincipal CustomUserDetails principal,
+                                             @PathVariable Long id) {
+        Long requesterId = principal != null ? principal.getId() : null;
+        return ApiResponse.success(userService.getById(id, requesterId));
     }
 }

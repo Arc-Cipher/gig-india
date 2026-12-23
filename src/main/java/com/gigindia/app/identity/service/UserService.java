@@ -13,14 +13,17 @@ public class UserService {
 
     private final UserRepository userRepository;
 
-    public UserResponse getById(Long id) {
+    public UserResponse getById(Long id, Long requesterId) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found: " + id));
-        return new UserResponse(user);
+        boolean isSelf = requesterId != null && requesterId.equals(id);
+        return isSelf ? new UserResponse(user) : UserResponse.publicView(user);
     }
 
     public UserResponse getCurrent(Long userId) {
-        return getById(userId);
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
+        return new UserResponse(user);
     }
 
     // TODO: updateProfile(userId, request) — fill in once frontend form fields are locked
