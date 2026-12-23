@@ -22,6 +22,7 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.client.RestTemplate;
 
 import javax.crypto.Mac;
@@ -59,8 +60,9 @@ public class PaymentService {
     private boolean testMode;
 
     @Transactional
-    public RazorpayOrderResponse createRazorpayOrder(Long orderId) {
+    public RazorpayOrderResponse createRazorpayOrder(Long orderId, Long clientId) {
         GigOrder order = orderService.getEntity(orderId);
+        assertOrderClient(order, clientId);
 
         paymentRepository.findByOrderId(orderId).ifPresent(p -> {
             if (p.getStatus() == PaymentStatus.PAID) {
@@ -130,7 +132,10 @@ public class PaymentService {
 
     /** Called by the frontend right after Razorpay Checkout's success handler fires. */
     @Transactional
-    public void verifyAndCapture(Long orderId, PaymentVerifyRequest request) {
+    public void verifyAndCapture(Long orderId, Long clientId, PaymentVerifyRequest request) {
+        GigOrder order = orderService.getEntity(orderId);
+        assertOrderClient(order, clientId);
+
         Payment payment = paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
 
@@ -199,6 +204,12 @@ public class PaymentService {
                 .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
         payment.setEscrowStatus(EscrowStatus.RELEASED);
         // TODO (phase 2): trigger an actual RazorpayX payout to the freelancer's linked account.
+    }
+
+    private void assertOrderClient(GigOrder order, Long clientId) {
+        if (!order.getClient().getId().equals(clientId)) {
+            throw new AccessDeniedException("Only the client on this order can perform this payment action");
+        }
     }
 
     private String hmacSha256Hex(String data, String secret) {

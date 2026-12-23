@@ -24,13 +24,18 @@ public class PaymentController {
     private final PaymentService paymentService;
 
     @PostMapping("/{orderId}/razorpay-order")
-    public ApiResponse<RazorpayOrderResponse> createRazorpayOrder(@PathVariable Long orderId) {
-        return ApiResponse.success(paymentService.createRazorpayOrder(orderId));
+    @PreAuthorize("hasRole('CLIENT')")
+    public ApiResponse<RazorpayOrderResponse> createRazorpayOrder(@PathVariable Long orderId,
+                                                                   @AuthenticationPrincipal CustomUserDetails principal) {
+        return ApiResponse.success(paymentService.createRazorpayOrder(orderId, principal.getId()));
     }
 
     @PostMapping("/{orderId}/verify")
-    public ApiResponse<Void> verify(@PathVariable Long orderId, @Valid @RequestBody PaymentVerifyRequest request) {
-        paymentService.verifyAndCapture(orderId, request);
+    @PreAuthorize("hasRole('CLIENT')")
+    public ApiResponse<Void> verify(@PathVariable Long orderId,
+                                    @AuthenticationPrincipal CustomUserDetails principal,
+                                    @Valid @RequestBody PaymentVerifyRequest request) {
+        paymentService.verifyAndCapture(orderId, principal.getId(), request);
         return ApiResponse.success("Payment verified", null);
     }
 
