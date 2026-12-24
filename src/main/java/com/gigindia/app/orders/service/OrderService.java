@@ -15,6 +15,7 @@ import com.gigindia.app.orders.domain.GigOrder;
 import com.gigindia.app.orders.domain.OrderStatus;
 import com.gigindia.app.orders.dto.OrderCreateRequest;
 import com.gigindia.app.orders.dto.OrderResponse;
+import com.gigindia.app.orders.repository.DeliveryRepository;
 import com.gigindia.app.orders.repository.OrderRepository;
 import com.gigindia.app.orders.repository.PaymentRepository;
 import com.gigindia.app.orders.domain.PaymentStatus;
@@ -34,6 +35,7 @@ public class OrderService {
 
     private final OrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
+    private final DeliveryRepository deliveryRepository;
     private final GigPackageRepository gigPackageRepository;
     private final UserRepository userRepository;
     private final FreelancerProfileRepository freelancerProfileRepository;
@@ -170,17 +172,36 @@ public class OrderService {
     @Transactional
     public OrderResponse cancel(Long orderId, Long requesterId) {
         GigOrder order = getEntity(orderId);
-        if (!order.getClient().getId().equals(requesterId) && !order.getFreelancer().getId().equals(requesterId)) {
+        boolean isClient = order.getClient().getId().equals(requesterId);
+        boolean isFreelancer = order.getFreelancer().getId().equals(requesterId);
+        if (!isClient && !isFreelancer) {
             throw new UnauthorizedException("You are not part of this order");
         }
+
+        if (isClient && (order.getStatus() == OrderStatus.DELIVERED
+                || order.getStatus() == OrderStatus.REVISION
+                || deliveryRepository.existsByOrderId(orderId))) {
+            throw new BadRequestException("Clients cannot cancel an order after a delivery has been submitted");
+        }
+
         stateMachine.assertTransitionAllowed(order.getStatus(), OrderStatus.CANCELLED);
         order.setStatus(OrderStatus.CANCELLED);
-        // TODO: trigger a refund via PaymentService if a payment was already captured.
 
-        User otherParty = order.getClient().getId().equals(requesterId) ? order.getFreelancer() : order.getClient();
+        boolean refunded = paymentRepository.findByOrderId(orderId)
+                .filter(payment -> payment.getStatus() == PaymentStatus.PAID)
+                .map(payment -> {
+                    payment.setStatus(PaymentStatus.REFUNDED);
+                    payment.setEscrowStatus(EscrowStatus.REFUNDED);
+                    return true;
+                })
+                .orElse(false);
+
+        User otherParty = isClient ? order.getFreelancer() : order.getClient();
+        String note = refunded
+                ? "\"" + order.getGig().getTitle() + "\" was cancelled and payment was refunded"
+                : "\"" + order.getGig().getTitle() + "\" was cancelled";
         notificationService.notifyUser(otherParty, NotificationType.ORDER,
-                "Order cancelled", "\"" + order.getGig().getTitle() + "\" was cancelled",
-                "/orders/" + order.getId());
+                "Order cancelled", note, "/orders/" + order.getId());
         return new OrderResponse(order);
     }
 
