@@ -35,8 +35,6 @@ public class SecurityConfig {
     // Endpoints anyone can hit without a token.
     private static final String[] PUBLIC_ENDPOINTS = {
             "/api/auth/**",
-            "/api/gigs/**",            // browsing gigs is public; writes are still @PreAuthorize-guarded
-            "/api/categories/**",
             "/api/payments/webhook",   // Razorpay calls this directly, no user JWT
             "/swagger-ui/**",
             "/v3/api-docs/**",
@@ -49,8 +47,14 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/reviews/**").permitAll() // Updated to HttpMethod.GET
+                        .requestMatchers(HttpMethod.GET, "/api/gigs/**", "/api/categories/**", "/api/reviews/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/files/*/content", "/api/files/gigs/*", "/api/files/users/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/users/me", "/api/users/me/**").authenticated()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/users/{id:\\d+}",
+                                "/api/users/{id:\\d+}/profile",
+                                "/api/users/{id:\\d+}/portfolio",
+                                "/api/buyer/profile/{userId:\\d+}").permitAll()
                         .anyRequest().authenticated()
                 )
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

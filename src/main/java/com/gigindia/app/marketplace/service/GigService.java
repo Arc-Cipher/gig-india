@@ -68,8 +68,10 @@ public class GigService {
     }
 
     @Transactional(readOnly = true)
-    public List<GigResponse> getBySeller(Long sellerId) {
+    public List<GigResponse> getBySeller(Long sellerId, Long requesterId) {
+        boolean isOwner = requesterId != null && requesterId.equals(sellerId);
         return gigRepository.findBySellerId(sellerId).stream()
+                .filter(gig -> isOwner || gig.getStatus() == GigStatus.ACTIVE)
                 .map(GigResponse::new).collect(Collectors.toList());
     }
 

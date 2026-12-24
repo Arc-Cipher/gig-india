@@ -40,8 +40,10 @@ public class GigController {
     }
 
     @GetMapping("/seller/{sellerId}")
-    public ApiResponse<List<GigResponse>> bySeller(@PathVariable Long sellerId) {
-        return ApiResponse.success(gigService.getBySeller(sellerId));
+    public ApiResponse<List<GigResponse>> bySeller(@AuthenticationPrincipal CustomUserDetails principal,
+                                                   @PathVariable Long sellerId) {
+        Long requesterId = principal != null ? principal.getId() : null;
+        return ApiResponse.success(gigService.getBySeller(sellerId, requesterId));
     }
 
     @PostMapping
