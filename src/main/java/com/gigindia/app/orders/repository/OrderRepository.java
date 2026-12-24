@@ -13,4 +13,6 @@ public interface OrderRepository extends JpaRepository<GigOrder, Long> {
 
     @Query("select (count(o) > 0) from GigOrder o where o.id = :orderId and (o.client.email = :email or o.freelancer.email = :email)")
     boolean isParticipant(@Param("orderId") Long orderId, @Param("email") String email);
+
+    boolean existsByGigPackageId(Long gigPackageId);
 }

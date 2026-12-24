@@ -54,6 +54,14 @@ public class GigController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.success("Gig created", response));
     }
 
+    @PutMapping("/{id}")
+    @PreAuthorize("hasRole('FREELANCER')")
+    public ApiResponse<GigResponse> update(@AuthenticationPrincipal CustomUserDetails principal,
+                                           @PathVariable Long id,
+                                           @Valid @RequestBody GigCreateRequest request) {
+        return ApiResponse.success("Gig updated", gigService.update(id, principal.getId(), request));
+    }
+
     @PatchMapping("/{id}/status")
     @PreAuthorize("hasRole('FREELANCER')")
     public ApiResponse<GigResponse> updateStatus(@AuthenticationPrincipal CustomUserDetails principal,

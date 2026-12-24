@@ -10,11 +10,16 @@ import com.gigindia.app.marketplace.dto.GigCreateRequest;
 import com.gigindia.app.marketplace.dto.GigPackageRequest;
 import com.gigindia.app.marketplace.dto.GigResponse;
 import com.gigindia.app.marketplace.repository.GigRepository;
+import com.gigindia.app.orders.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -24,6 +29,7 @@ public class GigService {
     private final GigRepository gigRepository;
     private final UserRepository userRepository;
     private final CategoryService categoryService;
+    private final OrderRepository orderRepository;
 
     @Transactional
     public GigResponse create(Long sellerId, GigCreateRequest request) {
@@ -87,9 +93,62 @@ public class GigService {
         return new GigResponse(gig);
     }
 
-    // TODO: update(gigId, requesterId, request) — edit title/description/packages.
-    // Keep the ownership check below; skeleton omitted since the exact editable
-    // fields depend on what the frontend form ends up sending.
+    @Transactional
+    public GigResponse update(Long gigId, Long requesterId, GigCreateRequest request) {
+        Gig gig = getEntityById(gigId);
+        assertOwner(gig, requesterId);
+
+        Set<PackageTier> seenTiers = new HashSet<>();
+        for (GigPackageRequest pr : request.getPackages()) {
+            if (!seenTiers.add(pr.getTier())) {
+                throw new BadRequestException("Duplicate package tier: " + pr.getTier());
+            }
+        }
+
+        Category category = categoryService.getEntityById(request.getCategoryId());
+        gig.setTitle(request.getTitle());
+        gig.setDescription(request.getDescription());
+        gig.setCategory(category);
+        if (request.getThumbnailUrl() != null) {
+            gig.setThumbnailUrl(request.getThumbnailUrl());
+        }
+        gig.getTags().clear();
+        if (request.getTags() != null) {
+            gig.getTags().addAll(request.getTags());
+        }
+
+        Map<PackageTier, GigPackage> existingByTier = new HashMap<>();
+        for (GigPackage existing : gig.getPackages()) {
+            existingByTier.put(existing.getTier(), existing);
+        }
+
+        for (GigPackageRequest pr : request.getPackages()) {
+            GigPackage pkg = existingByTier.get(pr.getTier());
+            if (pkg == null) {
+                pkg = new GigPackage();
+                pkg.setGig(gig);
+                pkg.setTier(pr.getTier());
+                gig.getPackages().add(pkg);
+            }
+            pkg.setTitle(pr.getTitle());
+            pkg.setDescription(pr.getDescription());
+            pkg.setPriceInr(pr.getPriceInr());
+            pkg.setDeliveryDays(pr.getDeliveryDays());
+            pkg.setRevisions(pr.getRevisions());
+        }
+
+        gig.getPackages().removeIf(pkg -> {
+            if (seenTiers.contains(pkg.getTier())) {
+                return false;
+            }
+            if (pkg.getId() != null && orderRepository.existsByGigPackageId(pkg.getId())) {
+                throw new BadRequestException("Cannot remove " + pkg.getTier() + " package because orders already exist for it");
+            }
+            return true;
+        });
+
+        return new GigResponse(gig);
+    }
 
     private void assertOwner(Gig gig, Long requesterId) {
         if (!gig.getSeller().getId().equals(requesterId)) {
