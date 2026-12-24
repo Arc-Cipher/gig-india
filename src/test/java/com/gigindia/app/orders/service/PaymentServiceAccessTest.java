@@ -1,6 +1,7 @@
 package com.gigindia.app.orders.service;
 
 import com.gigindia.app.common.config.RazorpayProperties;
+import com.gigindia.app.common.exception.BadRequestException;
 import com.gigindia.app.identity.domain.User;
 import com.gigindia.app.orders.domain.GigOrder;
 import com.gigindia.app.orders.dto.PaymentVerifyRequest;
@@ -66,5 +67,13 @@ class PaymentServiceAccessTest {
         assertThrows(AccessDeniedException.class, () -> paymentService.verifyAndCapture(10L, 99L, req));
         assertThrows(AccessDeniedException.class, () -> paymentService.verifyAndCapture(10L, 2L, req));
         verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void confirmTestPaymentRejectsWhenTestModeIsDisabledByDefault() {
+        ReflectionTestUtils.setField(paymentService, "testMode", false);
+
+        assertThrows(BadRequestException.class, () -> paymentService.confirmTestPayment(10L, 1L));
+        verifyNoInteractions(orderService, paymentRepository);
     }
 }
