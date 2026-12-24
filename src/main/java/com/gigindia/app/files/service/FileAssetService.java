@@ -20,8 +20,14 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,6 +46,21 @@ public class FileAssetService {
     // Prototype-level guardrail so nobody accidentally fills the DB with huge blobs.
     private static final long MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024; // 5 MB
 
+    private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
+    private static final Set<String> DOC_TYPES = Set.of("application/pdf");
+    private static final Set<String> DELIVERY_TYPES = Set.of(
+            "image/jpeg", "image/png", "image/webp", "application/pdf", "application/zip", "text/plain"
+    );
+
+    private static final Map<String, Set<String>> ALLOWED_EXTENSIONS = Map.of(
+            "image/jpeg", Set.of("jpg", "jpeg"),
+            "image/png", Set.of("png"),
+            "image/webp", Set.of("webp"),
+            "application/pdf", Set.of("pdf"),
+            "application/zip", Set.of("zip"),
+            "text/plain", Set.of("txt")
+    );
+
     private final FileAssetRepository fileAssetRepository;
     private final UserRepository userRepository;
     private final GigRepository gigRepository;
@@ -57,7 +78,7 @@ public class FileAssetService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found: " + userId));
 
-        validateFile(file);
+        ValidatedFile validated = validateFile(file, category);
 
         if (category == FileCategory.AVATAR) {
             // Replace, don't accumulate.
@@ -67,7 +88,7 @@ public class FileAssetService {
             enforceLimit(fileAssetRepository.countByOwnerUserIdAndCategory(userId, category), category);
         }
 
-        FileAsset asset = buildAsset(file, category);
+        FileAsset asset = buildAsset(validated, category);
         asset.setOwnerUser(user);
         fileAssetRepository.save(asset);
         return new FileAssetResponse(asset);
@@ -82,10 +103,10 @@ public class FileAssetService {
             throw new AccessDeniedException("You do not own this gig");
         }
 
-        validateFile(file);
+        ValidatedFile validated = validateFile(file, FileCategory.GIG_IMAGE);
         enforceLimit(fileAssetRepository.countByGigIdAndCategory(gigId, FileCategory.GIG_IMAGE), FileCategory.GIG_IMAGE);
 
-        FileAsset asset = buildAsset(file, FileCategory.GIG_IMAGE);
+        FileAsset asset = buildAsset(validated, FileCategory.GIG_IMAGE);
         asset.setGig(gig);
         FileAsset savedAsset = fileAssetRepository.save(asset);
         gig.setThumbnailUrl("/api/files/" + savedAsset.getId() + "/content");
@@ -101,11 +122,11 @@ public class FileAssetService {
             throw new AccessDeniedException("Only the freelancer on this order can upload delivery files");
         }
 
-        validateFile(file);
+        ValidatedFile validated = validateFile(file, FileCategory.DELIVERY_FILE);
         enforceLimit(fileAssetRepository.countByOrderIdAndCategory(orderId, FileCategory.DELIVERY_FILE),
                 FileCategory.DELIVERY_FILE);
 
-        FileAsset asset = buildAsset(file, FileCategory.DELIVERY_FILE);
+        FileAsset asset = buildAsset(validated, FileCategory.DELIVERY_FILE);
         asset.setOrder(order);
         asset.setOwnerUser(order.getFreelancer());
         FileAsset savedAsset = fileAssetRepository.save(asset);
@@ -217,26 +238,140 @@ public class FileAssetService {
         }
     }
 
-    private void validateFile(MultipartFile file) {
+    private ValidatedFile validateFile(MultipartFile file, FileCategory category) {
         if (file == null || file.isEmpty()) {
             throw new BadRequestException("No file provided");
         }
         if (file.getSize() > MAX_FILE_SIZE_BYTES) {
             throw new BadRequestException("File too large — max 5 MB");
         }
-    }
 
-    private FileAsset buildAsset(MultipartFile file, FileCategory category) {
-        FileAsset asset = new FileAsset();
-        asset.setCategory(category);
-        asset.setFileName(file.getOriginalFilename());
-        asset.setContentType(file.getContentType());
-        asset.setSizeBytes(file.getSize());
+        byte[] bytes;
         try {
-            asset.setData(file.getBytes());
+            bytes = file.getBytes();
         } catch (IOException e) {
             throw new BadRequestException("Could not read uploaded file");
         }
+
+        if (bytes.length == 0 || bytes.length > MAX_FILE_SIZE_BYTES) {
+            throw new BadRequestException("Invalid file size");
+        }
+
+        String sanitizedName = sanitizeFileName(file.getOriginalFilename());
+        String ext = extractExtension(sanitizedName);
+        String detectedMime = detectMimeType(bytes);
+
+        if (detectedMime == null) {
+            throw new BadRequestException("Unsupported or unrecognized file content");
+        }
+        if (!isMimeAllowedForCategory(category, detectedMime)) {
+            throw new BadRequestException("File type " + detectedMime + " is not allowed for " + category.name());
+        }
+
+        Set<String> allowedExts = ALLOWED_EXTENSIONS.getOrDefault(detectedMime, Set.of());
+        if (ext.isEmpty() || !allowedExts.contains(ext)) {
+            throw new BadRequestException("File extension does not match detected file content (" + detectedMime + ")");
+        }
+
+        String claimedMime = file.getContentType();
+        if (claimedMime != null && !claimedMime.isBlank()
+                && !"application/octet-stream".equalsIgnoreCase(claimedMime)
+                && !claimedMime.equalsIgnoreCase(detectedMime)) {
+            throw new BadRequestException("Declared Content-Type does not match actual file content");
+        }
+
+        return new ValidatedFile(sanitizedName, detectedMime, bytes);
+    }
+
+    private boolean isMimeAllowedForCategory(FileCategory category, String mimeType) {
+        return switch (category) {
+            case AVATAR, PORTFOLIO_IMAGE, GIG_IMAGE -> IMAGE_TYPES.contains(mimeType);
+            case PORTFOLIO_DOC -> DOC_TYPES.contains(mimeType);
+            case DELIVERY_FILE -> DELIVERY_TYPES.contains(mimeType);
+        };
+    }
+
+    private String detectMimeType(byte[] bytes) {
+        if (bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xFF) == 0xD8
+                && (bytes[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (bytes.length >= 8
+                && (bytes[0] & 0xFF) == 0x89
+                && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47
+                && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
+            return "image/png";
+        }
+        if (bytes.length >= 12
+                && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return "image/webp";
+        }
+        if (bytes.length >= 5
+                && bytes[0] == '%' && bytes[1] == 'P' && bytes[2] == 'D' && bytes[3] == 'F' && bytes[4] == '-') {
+            return "application/pdf";
+        }
+        if (bytes.length >= 4
+                && bytes[0] == 'P' && bytes[1] == 'K'
+                && ((bytes[2] == 0x03 && bytes[3] == 0x04) || (bytes[2] == 0x05 && bytes[3] == 0x06))) {
+            return "application/zip";
+        }
+        if (isPlainUtf8Text(bytes)) {
+            return "text/plain";
+        }
+        return null;
+    }
+
+    private boolean isPlainUtf8Text(byte[] bytes) {
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes));
+        } catch (CharacterCodingException e) {
+            return false;
+        }
+        for (byte b : bytes) {
+            int unsigned = b & 0xFF;
+            if (unsigned == 0x00 || (unsigned < 0x20 && unsigned != '\t' && unsigned != '\n' && unsigned != '\r')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static String sanitizeFileName(String originalFilename) {
+        if (originalFilename == null || originalFilename.isBlank()) {
+            return "file";
+        }
+        String baseName = originalFilename.replace('\\', '/');
+        int lastSlash = baseName.lastIndexOf('/');
+        if (lastSlash >= 0) {
+            baseName = baseName.substring(lastSlash + 1);
+        }
+        String cleaned = baseName.replaceAll("[\\r\\n\"\\\\]", "_").trim();
+        return cleaned.isEmpty() ? "file" : cleaned;
+    }
+
+    private String extractExtension(String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) {
+            return "";
+        }
+        return fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private FileAsset buildAsset(ValidatedFile validated, FileCategory category) {
+        FileAsset asset = new FileAsset();
+        asset.setCategory(category);
+        asset.setFileName(validated.fileName());
+        asset.setContentType(validated.contentType());
+        asset.setSizeBytes(validated.bytes().length);
+        asset.setData(validated.bytes());
         return asset;
     }
+
+    private record ValidatedFile(String fileName, String contentType, byte[] bytes) {}
 }

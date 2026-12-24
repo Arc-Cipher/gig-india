@@ -53,10 +53,21 @@ public class FileAssetController {
                                           @PathVariable Long id) {
         Long requesterId = principal != null ? principal.getId() : null;
         FileAsset asset = fileAssetService.getAuthorizedById(id, requesterId);
-        return ResponseEntity.ok()
+        String safeFileName = FileAssetService.sanitizeFileName(asset.getFileName());
+        boolean isDocumentOrPrivate = asset.getCategory() == FileCategory.PORTFOLIO_DOC
+                || asset.getCategory() == FileCategory.DELIVERY_FILE
+                || !asset.getContentType().startsWith("image/");
+        String dispositionType = isDocumentOrPrivate ? "attachment" : "inline";
+
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(asset.getContentType()))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + asset.getFileName() + "\"")
-                .body(asset.getData());
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CONTENT_DISPOSITION, dispositionType + "; filename=\"" + safeFileName + "\"");
+
+        if ("image/svg+xml".equalsIgnoreCase(asset.getContentType())) {
+            builder.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
+        }
+        return builder.body(asset.getData());
     }
 
     @GetMapping("/users/{userId}")
