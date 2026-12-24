@@ -21,6 +21,8 @@ import com.gigindia.app.orders.repository.PaymentRepository;
 import com.gigindia.app.orders.domain.PaymentStatus;
 import com.gigindia.app.orders.domain.EscrowStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -76,15 +78,15 @@ public class OrderService {
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> getForClient(Long clientId) {
-        return orderRepository.findByClientId(clientId).stream()
-                .map(OrderResponse::new).collect(Collectors.toList());
+    public Page<OrderResponse> getForClient(Long clientId, Pageable pageable) {
+        return orderRepository.findByClientIdOrderByCreatedAtDesc(clientId, pageable)
+                .map(OrderResponse::new);
     }
 
     @Transactional(readOnly = true)
-    public List<OrderResponse> getForFreelancer(Long freelancerId) {
-        return orderRepository.findByFreelancerId(freelancerId).stream()
-                .map(OrderResponse::new).collect(Collectors.toList());
+    public Page<OrderResponse> getForFreelancer(Long freelancerId, Pageable pageable) {
+        return orderRepository.findByFreelancerIdOrderByCreatedAtDesc(freelancerId, pageable)
+                .map(OrderResponse::new);
     }
 
     /** Called by PaymentService once Razorpay signature verification succeeds. */

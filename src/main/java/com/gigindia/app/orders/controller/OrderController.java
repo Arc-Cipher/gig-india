@@ -7,6 +7,9 @@ import com.gigindia.app.orders.service.OrderService;
 import com.gigindia.app.security.CustomUserDetails;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -40,14 +43,16 @@ public class OrderController {
 
     @GetMapping("/my/client")
     @PreAuthorize("hasRole('CLIENT')")
-    public ApiResponse<List<OrderResponse>> myOrdersAsClient(@AuthenticationPrincipal CustomUserDetails principal) {
-        return ApiResponse.success(orderService.getForClient(principal.getId()));
+    public ApiResponse<Page<OrderResponse>> myOrdersAsClient(@AuthenticationPrincipal CustomUserDetails principal,
+                                                             @PageableDefault(size = 20) Pageable pageable) {
+        return ApiResponse.success(orderService.getForClient(principal.getId(), pageable));
     }
 
     @GetMapping("/my/freelancer")
     @PreAuthorize("hasRole('FREELANCER')")
-    public ApiResponse<List<OrderResponse>> myOrdersAsFreelancer(@AuthenticationPrincipal CustomUserDetails principal) {
-        return ApiResponse.success(orderService.getForFreelancer(principal.getId()));
+    public ApiResponse<Page<OrderResponse>> myOrdersAsFreelancer(@AuthenticationPrincipal CustomUserDetails principal,
+                                                                 @PageableDefault(size = 20) Pageable pageable) {
+        return ApiResponse.success(orderService.getForFreelancer(principal.getId(), pageable));
     }
 
     @PatchMapping("/{id}/start")

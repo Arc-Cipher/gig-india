@@ -10,6 +10,8 @@ import com.gigindia.app.identity.repository.UserRepository;
 import com.gigindia.app.orders.domain.GigOrder;
 import com.gigindia.app.orders.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,13 +61,13 @@ public class ChatService {
     }
 
     @Transactional(readOnly = true)
-    public List<ChatMessageResponse> history(Long orderId, Long requesterId) {
+    public Page<ChatMessageResponse> history(Long orderId, Long requesterId, Pageable pageable) {
         GigOrder order = orderRepository.findById(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderId));
         assertParticipant(order, requesterId);
 
-        return chatMessageRepository.findByOrderIdOrderByCreatedAtAsc(orderId).stream()
-                .map(ChatMessageResponse::new).collect(Collectors.toList());
+        return chatMessageRepository.findByOrderIdOrderByCreatedAtDesc(orderId, pageable)
+                .map(ChatMessageResponse::new);
     }
 
     private void assertParticipant(GigOrder order, Long userId) {

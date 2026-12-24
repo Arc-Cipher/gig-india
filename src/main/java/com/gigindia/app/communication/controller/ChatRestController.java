@@ -5,6 +5,9 @@ import com.gigindia.app.communication.dto.ChatMessageResponse;
 import com.gigindia.app.communication.service.ChatService;
 import com.gigindia.app.security.CustomUserDetails;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -22,8 +25,9 @@ public class ChatRestController {
     private final ChatService chatService;
 
     @GetMapping("/orders/{orderId}/messages")
-    public ApiResponse<List<ChatMessageResponse>> history(@AuthenticationPrincipal CustomUserDetails principal,
-                                                            @PathVariable Long orderId) {
-        return ApiResponse.success(chatService.history(orderId, principal.getId()));
+    public ApiResponse<Page<ChatMessageResponse>> history(@AuthenticationPrincipal CustomUserDetails principal,
+                                                            @PathVariable Long orderId,
+                                                            @PageableDefault(size = 50) Pageable pageable) {
+        return ApiResponse.success(chatService.history(orderId, principal.getId(), pageable));
     }
 }

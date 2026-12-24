@@ -16,6 +16,8 @@ import com.gigindia.app.orders.domain.GigOrder;
 import com.gigindia.app.orders.domain.OrderStatus;
 import com.gigindia.app.orders.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -62,9 +64,9 @@ public class ReviewService {
     }
 
     @Transactional(readOnly = true)
-    public List<ReviewResponse> getForGig(Long gigId) {
-        return reviewRepository.findByGigIdOrderByCreatedAtDesc(gigId).stream()
-                .map(ReviewResponse::new).collect(Collectors.toList());
+    public Page<ReviewResponse> getForGig(Long gigId, Pageable pageable) {
+        return reviewRepository.findByGigIdOrderByCreatedAtDesc(gigId, pageable)
+                .map(ReviewResponse::new);
     }
 
     private void recalculateGigRating(Gig gig) {

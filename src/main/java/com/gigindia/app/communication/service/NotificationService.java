@@ -8,6 +8,8 @@ import com.gigindia.app.communication.dto.NotificationResponse;
 import com.gigindia.app.communication.repository.NotificationRepository;
 import com.gigindia.app.identity.domain.User;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,9 +48,9 @@ public class NotificationService {
                 user.getEmail(), "/queue/notifications", new NotificationResponse(notification));
     }
 
-    public List<NotificationResponse> getForUser(Long userId) {
-        return notificationRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
-                .map(NotificationResponse::new).collect(Collectors.toList());
+    public Page<NotificationResponse> getForUser(Long userId, Pageable pageable) {
+        return notificationRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable)
+                .map(NotificationResponse::new);
     }
 
     public long unreadCount(Long userId) {

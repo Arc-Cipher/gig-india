@@ -5,6 +5,9 @@ import com.gigindia.app.communication.dto.NotificationResponse;
 import com.gigindia.app.communication.service.NotificationService;
 import com.gigindia.app.security.CustomUserDetails;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -19,8 +22,9 @@ public class NotificationController {
     private final NotificationService notificationService;
 
     @GetMapping
-    public ApiResponse<List<NotificationResponse>> mine(@AuthenticationPrincipal CustomUserDetails principal) {
-        return ApiResponse.success(notificationService.getForUser(principal.getId()));
+    public ApiResponse<Page<NotificationResponse>> mine(@AuthenticationPrincipal CustomUserDetails principal,
+                                                        @PageableDefault(size = 20) Pageable pageable) {
+        return ApiResponse.success(notificationService.getForUser(principal.getId(), pageable));
     }
 
     @GetMapping("/unread-count")
