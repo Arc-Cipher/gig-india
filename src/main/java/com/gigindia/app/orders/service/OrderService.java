@@ -43,6 +43,7 @@ public class OrderService {
     private final FreelancerProfileRepository freelancerProfileRepository;
     private final OrderStateMachine stateMachine;
     private final NotificationService notificationService;
+    private final PaymentRefundService paymentRefundService;
 
     @Transactional
     public OrderResponse create(Long clientId, OrderCreateRequest request) {
@@ -189,14 +190,7 @@ public class OrderService {
         stateMachine.assertTransitionAllowed(order.getStatus(), OrderStatus.CANCELLED);
         order.setStatus(OrderStatus.CANCELLED);
 
-        boolean refunded = paymentRepository.findByOrderId(orderId)
-                .filter(payment -> payment.getStatus() == PaymentStatus.PAID)
-                .map(payment -> {
-                    payment.setStatus(PaymentStatus.REFUNDED);
-                    payment.setEscrowStatus(EscrowStatus.REFUNDED);
-                    return true;
-                })
-                .orElse(false);
+        boolean refunded = paymentRefundService.refundIfPaid(orderId);
 
         User otherParty = isClient ? order.getFreelancer() : order.getClient();
         String note = refunded

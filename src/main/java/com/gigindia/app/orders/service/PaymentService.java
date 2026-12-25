@@ -320,13 +320,16 @@ public class PaymentService {
         }
     }
 
-    /** Called from OrderService.complete() once the client accepts delivery. */
+    /**
+     * MOCKED PAYOUT: marks escrow as RELEASED in the database only.
+     * Actual bank/UPI payouts to freelancers (e.g. via RazorpayX) are intentionally mocked.
+     */
     @Transactional
     public void releaseEscrow(Long orderId) {
         Payment payment = paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
         payment.setEscrowStatus(EscrowStatus.RELEASED);
-        // TODO (phase 2): trigger an actual RazorpayX payout to the freelancer's linked account.
+        log.info("MOCKED_FREELANCER_PAYOUT: escrow marked RELEASED for orderId={} (no external payout sent)", orderId);
     }
 
     private void assertRazorpayKeysConfigured() {

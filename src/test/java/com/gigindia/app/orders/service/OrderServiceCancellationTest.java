@@ -48,6 +48,8 @@ class OrderServiceCancellationTest {
     private FreelancerProfileRepository freelancerProfileRepository;
     @Mock
     private NotificationService notificationService;
+    @Mock
+    private PaymentRefundService paymentRefundService;
 
     private OrderService orderService;
 
@@ -61,7 +63,8 @@ class OrderServiceCancellationTest {
                 userRepository,
                 freelancerProfileRepository,
                 new OrderStateMachine(),
-                notificationService
+                notificationService,
+                paymentRefundService
         );
     }
 
@@ -93,18 +96,13 @@ class OrderServiceCancellationTest {
     @Test
     void clientCanCancelBeforeDeliveryAndPaidOrderIsRefunded() {
         GigOrder order = sampleOrder(OrderStatus.IN_PROGRESS);
-        Payment payment = new Payment();
-        payment.setStatus(PaymentStatus.PAID);
-        payment.setEscrowStatus(EscrowStatus.HELD);
-
         when(orderRepository.findById(100L)).thenReturn(Optional.of(order));
         when(deliveryRepository.existsByOrderId(100L)).thenReturn(false);
-        when(paymentRepository.findByOrderId(100L)).thenReturn(Optional.of(payment));
+        when(paymentRefundService.refundIfPaid(100L)).thenReturn(true);
 
         OrderResponse res = orderService.cancel(100L, 1L);
         assertEquals(OrderStatus.CANCELLED, res.getStatus());
-        assertEquals(PaymentStatus.REFUNDED, payment.getStatus());
-        assertEquals(EscrowStatus.REFUNDED, payment.getEscrowStatus());
+        org.mockito.Mockito.verify(paymentRefundService).refundIfPaid(100L);
     }
 
     @Test
@@ -122,16 +120,12 @@ class OrderServiceCancellationTest {
     @Test
     void freelancerCanCancelDeliveredOrderAndRefundsClient() {
         GigOrder delivered = sampleOrder(OrderStatus.DELIVERED);
-        Payment payment = new Payment();
-        payment.setStatus(PaymentStatus.PAID);
-        payment.setEscrowStatus(EscrowStatus.HELD);
-
         when(orderRepository.findById(100L)).thenReturn(Optional.of(delivered));
-        when(paymentRepository.findByOrderId(100L)).thenReturn(Optional.of(payment));
+        when(paymentRefundService.refundIfPaid(100L)).thenReturn(true);
 
         OrderResponse res = orderService.cancel(100L, 2L);
         assertEquals(OrderStatus.CANCELLED, res.getStatus());
-        assertEquals(PaymentStatus.REFUNDED, payment.getStatus());
+        org.mockito.Mockito.verify(paymentRefundService).refundIfPaid(100L);
     }
 
     @Test
