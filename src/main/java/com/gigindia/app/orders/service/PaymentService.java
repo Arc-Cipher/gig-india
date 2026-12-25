@@ -1,7 +1,5 @@
 package com.gigindia.app.orders.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gigindia.app.common.config.RazorpayProperties;
 import com.gigindia.app.common.exception.BadRequestException;
 import com.gigindia.app.common.exception.ConflictException;
@@ -15,15 +13,17 @@ import com.gigindia.app.orders.dto.PaymentVerifyRequest;
 import com.gigindia.app.orders.dto.RazorpayOrderResponse;
 import com.gigindia.app.orders.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -54,7 +54,7 @@ public class PaymentService {
     private final RazorpayProperties razorpayProperties;
     private final OrderService orderService;
     private final RestTemplate restTemplate;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     @Value("${app.payments.test-mode:false}")
     private boolean testMode;
@@ -88,7 +88,7 @@ public class PaymentService {
         if (response == null || !response.has("id")) {
             throw new BadRequestException("Razorpay order creation failed");
         }
-        String razorpayOrderId = response.get("id").asText();
+        String razorpayOrderId = response.get("id").asString();
 
         Payment payment = new Payment();
         payment.setOrder(order);
@@ -176,12 +176,12 @@ public class PaymentService {
 
         try {
             JsonNode root = objectMapper.readTree(rawBody);
-            String event = root.path("event").asText();
+            String event = root.path("event").asString();
             if (!"payment.captured".equals(event)) {
                 return; // ignore events we don't handle in the prototype
             }
-            String razorpayOrderId = root.path("payload").path("payment").path("entity").path("order_id").asText();
-            String razorpayPaymentId = root.path("payload").path("payment").path("entity").path("id").asText();
+            String razorpayOrderId = root.path("payload").path("payment").path("entity").path("order_id").asString();
+            String razorpayPaymentId = root.path("payload").path("payment").path("entity").path("id").asString();
 
             Payment payment = paymentRepository.findByRazorpayOrderId(razorpayOrderId).orElse(null);
             if (payment == null || payment.getStatus() == PaymentStatus.PAID) {

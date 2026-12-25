@@ -14,6 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -30,6 +31,8 @@ class PaymentServiceAccessTest {
     private OrderService orderService;
     @Mock
     private RestTemplate restTemplate;
+    @Mock
+    private ObjectMapper objectMapper;
 
     @InjectMocks
     private PaymentService paymentService;
