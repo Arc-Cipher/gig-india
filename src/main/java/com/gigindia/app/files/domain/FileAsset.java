@@ -42,9 +42,12 @@ public class FileAsset extends BaseEntity {
     @Column(nullable = false)
     private String contentType;
 
-    @Lob
-    @Column(nullable = false)
-    private byte[] data;
+    private String cloudinaryPublicId;
+
+    private String cloudinaryResourceType;
+
+    @Column(length = 1024)
+    private String url;
 
     @Column(nullable = false)
     private long sizeBytes;

@@ -401,14 +401,14 @@ WITH assets (id, owner_user_id, gig_id, category, file_name, label, background, 
     (1424, 109, null::bigint, 'PORTFOLIO_IMAGE', 'dev-work-sample.svg', 'Acquisition Experiment Board', '#e6f0ed', '#287366'),
     (1425, 110, null::bigint, 'PORTFOLIO_IMAGE', 'nisha-work-sample.svg', 'Fieldnote Identity Kit', '#f0e9f3', '#78517b')
 )
-INSERT INTO file_assets (id, owner_user_id, gig_id, category, file_name, content_type, data, size_bytes, created_at, updated_at)
+INSERT INTO file_assets (id, owner_user_id, gig_id, category, file_name, content_type, url, size_bytes, created_at, updated_at)
 SELECT assets.id, assets.owner_user_id, assets.gig_id, assets.category, assets.file_name, 'image/svg+xml',
-       lo_from_bytea(0, convert_to(format(
+       'data:image/svg+xml;utf8,' || replace(format(
            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><rect width="1200" height="800" fill="%s"/><path d="M0 610 390 240l250 250 190-190 370 370v130H0z" fill="%s" opacity=".18"/><circle cx="980" cy="170" r="110" fill="%s" opacity=".18"/><text x="80" y="650" font-family="Arial,sans-serif" font-size="54" font-weight="700" fill="%s">%s</text></svg>',
-           assets.background, assets.foreground, assets.foreground, assets.foreground, assets.label), 'UTF8')),
-       octet_length(convert_to(format(
+           assets.background, assets.foreground, assets.foreground, assets.foreground, assets.label), '#', '%23'),
+       octet_length(format(
            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800"><rect width="1200" height="800" fill="%s"/><path d="M0 610 390 240l250 250 190-190 370 370v130H0z" fill="%s" opacity=".18"/><circle cx="980" cy="170" r="110" fill="%s" opacity=".18"/><text x="80" y="650" font-family="Arial,sans-serif" font-size="54" font-weight="700" fill="%s">%s</text></svg>',
-           assets.background, assets.foreground, assets.foreground, assets.foreground, assets.label), 'UTF8')),
+           assets.background, assets.foreground, assets.foreground, assets.foreground, assets.label)),
        now(), now()
 FROM assets
 WHERE NOT EXISTS (SELECT 1 FROM file_assets existing WHERE existing.id = assets.id)

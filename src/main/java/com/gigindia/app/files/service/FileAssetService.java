@@ -65,6 +65,7 @@ public class FileAssetService {
     private final UserRepository userRepository;
     private final GigRepository gigRepository;
     private final OrderRepository orderRepository;
+    private final CloudinaryStorageService cloudinaryStorageService;
 
     @Transactional
     public FileAssetResponse uploadUserFile(Long userId, FileCategory category, MultipartFile file) {
@@ -83,7 +84,10 @@ public class FileAssetService {
         if (category == FileCategory.AVATAR) {
             // Replace, don't accumulate.
             fileAssetRepository.findFirstByOwnerUserIdAndCategory(userId, category)
-                    .ifPresent(fileAssetRepository::delete);
+                    .ifPresent(existing -> {
+                        cloudinaryStorageService.delete(existing.getCloudinaryPublicId(), existing.getCloudinaryResourceType());
+                        fileAssetRepository.delete(existing);
+                    });
         } else {
             enforceLimit(fileAssetRepository.countByOwnerUserIdAndCategory(userId, category), category);
         }
@@ -109,7 +113,7 @@ public class FileAssetService {
         FileAsset asset = buildAsset(validated, FileCategory.GIG_IMAGE);
         asset.setGig(gig);
         FileAsset savedAsset = fileAssetRepository.save(asset);
-        gig.setThumbnailUrl("/api/files/" + savedAsset.getId() + "/content");
+        gig.setThumbnailUrl(savedAsset.getUrl());
         return new FileAssetResponse(savedAsset);
     }
 
@@ -221,7 +225,18 @@ public class FileAssetService {
         } else if (!isOwner && !isGigOwner) {
             throw new AccessDeniedException("You do not own this file");
         }
+        cloudinaryStorageService.delete(asset.getCloudinaryPublicId(), asset.getCloudinaryResourceType());
         fileAssetRepository.delete(asset);
+    }
+
+    @Transactional(readOnly = true)
+    public String resolveAccessUrl(Long fileId, Long requesterId) {
+        FileAsset asset = getAuthorizedById(fileId, requesterId);
+        if (isPublicCategory(asset.getCategory()) && asset.getUrl() != null && !asset.getUrl().isBlank()) {
+            return asset.getUrl();
+        }
+        return cloudinaryStorageService.generateSignedDownloadUrl(
+                asset.getCloudinaryPublicId(), asset.getCloudinaryResourceType()).url();
     }
 
     public boolean isPublicCategory(FileCategory category) {
@@ -364,12 +379,18 @@ public class FileAssetService {
     }
 
     private FileAsset buildAsset(ValidatedFile validated, FileCategory category) {
+        boolean isPublic = isPublicCategory(category);
+        CloudinaryStorageService.UploadResult uploaded = cloudinaryStorageService.upload(
+                validated.bytes(), validated.fileName(), validated.contentType(), category, isPublic);
+
         FileAsset asset = new FileAsset();
         asset.setCategory(category);
         asset.setFileName(validated.fileName());
         asset.setContentType(validated.contentType());
         asset.setSizeBytes(validated.bytes().length);
-        asset.setData(validated.bytes());
+        asset.setCloudinaryPublicId(uploaded.publicId());
+        asset.setCloudinaryResourceType(uploaded.resourceType());
+        asset.setUrl(uploaded.secureUrl());
         return asset;
     }
 

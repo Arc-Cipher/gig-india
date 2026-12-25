@@ -36,6 +36,8 @@ class FileAssetServiceAccessTest {
     private GigRepository gigRepository;
     @Mock
     private OrderRepository orderRepository;
+    @Mock
+    private CloudinaryStorageService cloudinaryStorageService;
 
     @InjectMocks
     private FileAssetService fileAssetService;

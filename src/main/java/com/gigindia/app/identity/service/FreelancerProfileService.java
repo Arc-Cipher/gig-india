@@ -101,7 +101,10 @@ public class FreelancerProfileService {
         if (asset.getOwnerUser() == null || !asset.getOwnerUser().getId().equals(userId)) {
             throw new AccessDeniedException("This file does not belong to you");
         }
-        item.setImageUrl("/api/files/" + asset.getId() + "/content");
+        String url = (asset.getUrl() != null && !asset.getUrl().isBlank())
+                ? asset.getUrl()
+                : "/api/files/" + asset.getId() + "/content";
+        item.setImageUrl(url);
         return new PortfolioItemResponse(item);
     }
 

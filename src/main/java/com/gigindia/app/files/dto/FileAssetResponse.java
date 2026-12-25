@@ -23,7 +23,9 @@ public class FileAssetResponse {
         this.fileName = asset.getFileName();
         this.contentType = asset.getContentType();
         this.sizeBytes = asset.getSizeBytes();
-        this.url = "/api/files/" + asset.getId() + "/content";
+        this.url = (asset.getUrl() != null && !asset.getUrl().isBlank())
+                ? asset.getUrl()
+                : "/api/files/" + asset.getId() + "/content";
         this.createdAt = asset.getCreatedAt();
     }
 }

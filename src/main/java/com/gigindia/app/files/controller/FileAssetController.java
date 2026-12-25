@@ -1,20 +1,22 @@
 package com.gigindia.app.files.controller;
 
 import com.gigindia.app.common.ApiResponse;
-import com.gigindia.app.files.domain.FileAsset;
 import com.gigindia.app.files.domain.FileCategory;
 import com.gigindia.app.files.dto.FileAssetResponse;
 import com.gigindia.app.files.service.FileAssetService;
 import com.gigindia.app.security.CustomUserDetails;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.net.URI;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/files")
@@ -47,27 +49,24 @@ public class FileAssetController {
         return ApiResponse.success("Uploaded", fileAssetService.uploadDeliveryFile(orderId, principal.getId(), file));
     }
 
-    /** Serves raw bytes — public images are open; private documents and delivery files require authorization. */
+    /** Redirects to Cloudinary public URL or a short-lived signed URL for private files. */
     @GetMapping("/{id}/content")
-    public ResponseEntity<byte[]> content(@AuthenticationPrincipal CustomUserDetails principal,
-                                          @PathVariable Long id) {
+    public ResponseEntity<Void> content(@AuthenticationPrincipal CustomUserDetails principal,
+                                        @PathVariable Long id) {
         Long requesterId = principal != null ? principal.getId() : null;
-        FileAsset asset = fileAssetService.getAuthorizedById(id, requesterId);
-        String safeFileName = FileAssetService.sanitizeFileName(asset.getFileName());
-        boolean isDocumentOrPrivate = asset.getCategory() == FileCategory.PORTFOLIO_DOC
-                || asset.getCategory() == FileCategory.DELIVERY_FILE
-                || !asset.getContentType().startsWith("image/");
-        String dispositionType = isDocumentOrPrivate ? "attachment" : "inline";
+        String targetUrl = fileAssetService.resolveAccessUrl(id, requesterId);
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(targetUrl))
+                .header("Cache-Control", "no-store")
+                .build();
+    }
 
-        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(asset.getContentType()))
-                .header("X-Content-Type-Options", "nosniff")
-                .header(HttpHeaders.CONTENT_DISPOSITION, dispositionType + "; filename=\"" + safeFileName + "\"");
-
-        if ("image/svg+xml".equalsIgnoreCase(asset.getContentType())) {
-            builder.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
-        }
-        return builder.body(asset.getData());
+    /** Returns a short-lived signed download URL for authorized callers (used by frontend for private downloads). */
+    @GetMapping("/{id}/signed-url")
+    public ApiResponse<Map<String, String>> signedUrl(@AuthenticationPrincipal CustomUserDetails principal,
+                                                      @PathVariable Long id) {
+        Long requesterId = principal != null ? principal.getId() : null;
+        return ApiResponse.success(Map.of("url", fileAssetService.resolveAccessUrl(id, requesterId)));
     }
 
     @GetMapping("/users/{userId}")
