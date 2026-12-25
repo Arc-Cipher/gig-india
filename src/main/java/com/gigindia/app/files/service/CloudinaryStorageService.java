@@ -92,6 +92,7 @@ public class CloudinaryStorageService {
         paramsToSign.put("expires_at", String.valueOf(expiresAt));
         paramsToSign.put("public_id", publicId);
         paramsToSign.put("timestamp", String.valueOf(now));
+        paramsToSign.put("type", "authenticated");
         String signature = sign(paramsToSign);
 
         String baseUrl = String.format(DOWNLOAD_URL_TEMPLATE, properties.getCloudName(), resolvedType);
