@@ -24,6 +24,8 @@ public class Payment extends BaseEntity {
 
     private String razorpaySignature;
 
+    private String lastWebhookEventId;
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal amountInr;
 

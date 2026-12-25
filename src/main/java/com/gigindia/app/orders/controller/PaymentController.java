@@ -13,8 +13,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 
-import java.io.BufferedReader;
-import java.util.stream.Collectors;
+import java.nio.charset.StandardCharsets;
 
 @RestController
 @RequestMapping("/api/payments")
@@ -54,12 +53,11 @@ public class PaymentController {
      */
     @PostMapping("/webhook")
     public ResponseEntity<Void> webhook(HttpServletRequest request,
-                                         @RequestHeader("X-Razorpay-Signature") String signature) throws Exception {
-        String rawBody;
-        try (BufferedReader reader = request.getReader()) {
-            rawBody = reader.lines().collect(Collectors.joining(System.lineSeparator()));
-        }
-        paymentService.handleWebhook(rawBody, signature);
+                                        @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature,
+                                        @RequestHeader(value = "X-Razorpay-Event-Id", required = false) String eventId) throws Exception {
+        byte[] rawBytes = request.getInputStream().readAllBytes();
+        String rawBody = new String(rawBytes, StandardCharsets.UTF_8);
+        paymentService.handleWebhook(rawBody, signature, eventId);
         return ResponseEntity.ok().build();
     }
 }

@@ -14,6 +14,7 @@ import com.gigindia.app.orders.dto.PaymentVerifyRequest;
 import com.gigindia.app.orders.dto.RazorpayOrderResponse;
 import com.gigindia.app.orders.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -46,6 +47,7 @@ import java.util.UUID;
  * scope for the prototype and is mocked.
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class PaymentService {
 
@@ -221,40 +223,99 @@ public class PaymentService {
         }
     }
 
-    /**
-     * Handles the Razorpay webhook (payment.captured etc.) as a backup path in case the
-     * frontend's verify call never fires (tab closed, network drop). Idempotent: if the
-     * payment is already PAID, this is a no-op.
-     */
     @Transactional
     public void handleWebhook(String rawBody, String signatureHeader) {
+        handleWebhook(rawBody, signatureHeader, null);
+    }
+
+    /**
+     * Handles Razorpay webhooks (payment.captured, payment.failed, refund.processed)
+     * with constant-time signature checks, event/state deduplication, and failure logging.
+     */
+    @Transactional
+    public void handleWebhook(String rawBody, String signatureHeader, String eventId) {
         if (razorpayProperties.getWebhookSecret() == null || razorpayProperties.getWebhookSecret().isBlank()) {
+            log.error("Razorpay webhook rejected: webhook secret is not configured");
             throw new BadRequestException("Webhook secret not configured");
         }
+        if (rawBody == null || signatureHeader == null || signatureHeader.isBlank()) {
+            log.warn("Razorpay webhook rejected: missing body or X-Razorpay-Signature header (eventId={})", eventId);
+            throw new BadRequestException("Missing webhook signature");
+        }
         String expected = hmacSha256Hex(rawBody, razorpayProperties.getWebhookSecret());
-        if (!expected.equals(signatureHeader)) {
+        if (!constantTimeEquals(expected, signatureHeader)) {
+            log.warn("Razorpay webhook rejected: invalid signature (eventId={})", eventId);
             throw new BadRequestException("Invalid webhook signature");
         }
 
         try {
             JsonNode root = objectMapper.readTree(rawBody);
-            String event = root.path("event").asString();
-            if (!"payment.captured".equals(event)) {
-                return; // ignore events we don't handle in the prototype
+            String event = root.path("event").asString("");
+            JsonNode paymentEntity = root.path("payload").path("payment").path("entity");
+            String razorpayOrderId = paymentEntity.path("order_id").asString("");
+            String razorpayPaymentId = paymentEntity.path("id").asString("");
+
+            if (razorpayOrderId.isBlank()) {
+                log.info("Ignoring Razorpay webhook event={} without order_id (eventId={})", event, eventId);
+                return;
             }
-            String razorpayOrderId = root.path("payload").path("payment").path("entity").path("order_id").asString();
-            String razorpayPaymentId = root.path("payload").path("payment").path("entity").path("id").asString();
 
             Payment payment = paymentRepository.findByRazorpayOrderId(razorpayOrderId).orElse(null);
-            if (payment == null || payment.getStatus() == PaymentStatus.PAID) {
-                return; // unknown order, or already handled via the verify endpoint
+            if (payment == null) {
+                log.warn("Razorpay webhook ignored: unknown razorpayOrderId={} event={} eventId={}",
+                        razorpayOrderId, event, eventId);
+                return;
             }
 
-            payment.setRazorpayPaymentId(razorpayPaymentId);
-            payment.setStatus(PaymentStatus.PAID);
-            payment.setEscrowStatus(EscrowStatus.HELD);
-            orderService.markPlaced(payment.getOrder().getId());
+            if (eventId != null && !eventId.isBlank() && eventId.equals(payment.getLastWebhookEventId())) {
+                log.info("Duplicate Razorpay webhook ignored: eventId={} orderId={}", eventId, payment.getOrder().getId());
+                return;
+            }
+
+            switch (event) {
+                case "payment.captured" -> {
+                    if (payment.getStatus() == PaymentStatus.PAID || payment.getStatus() == PaymentStatus.REFUNDED) {
+                        log.info("Duplicate payment.captured ignored for already-{} orderId={}",
+                                payment.getStatus(), payment.getOrder().getId());
+                        return;
+                    }
+                    long amount = paymentEntity.path("amount").asLong(-1L);
+                    String currency = paymentEntity.path("currency").asString("");
+                    if (amount != toPaise(payment.getAmountInr()) || !payment.getCurrency().equalsIgnoreCase(currency)) {
+                        log.error("Razorpay webhook amount/currency mismatch for orderId={}: got {} {}, expected {} {}",
+                                payment.getOrder().getId(), amount, currency,
+                                toPaise(payment.getAmountInr()), payment.getCurrency());
+                        throw new BadRequestException("Webhook payment amount or currency mismatch");
+                    }
+                    payment.setRazorpayPaymentId(razorpayPaymentId);
+                    payment.setStatus(PaymentStatus.PAID);
+                    payment.setEscrowStatus(EscrowStatus.HELD);
+                    payment.setLastWebhookEventId(eventId);
+                    orderService.markPlaced(payment.getOrder().getId());
+                }
+                case "payment.failed" -> {
+                    if (payment.getStatus() == PaymentStatus.CREATED) {
+                        payment.setRazorpayPaymentId(razorpayPaymentId);
+                        payment.setStatus(PaymentStatus.FAILED);
+                        payment.setLastWebhookEventId(eventId);
+                        log.warn("Razorpay payment.failed recorded for orderId={} paymentId={}",
+                                payment.getOrder().getId(), razorpayPaymentId);
+                    }
+                }
+                case "refund.processed" -> {
+                    if (payment.getStatus() == PaymentStatus.PAID) {
+                        payment.setStatus(PaymentStatus.REFUNDED);
+                        payment.setEscrowStatus(EscrowStatus.REFUNDED);
+                        payment.setLastWebhookEventId(eventId);
+                        log.info("Razorpay refund.processed recorded for orderId={}", payment.getOrder().getId());
+                    }
+                }
+                default -> log.info("Ignoring unhandled Razorpay webhook event={} eventId={}", event, eventId);
+            }
+        } catch (BadRequestException e) {
+            throw e;
         } catch (Exception e) {
+            log.error("Failed to process Razorpay webhook (eventId={}): {}", eventId, e.getMessage(), e);
             throw new BadRequestException("Could not process webhook payload: " + e.getMessage());
         }
     }
