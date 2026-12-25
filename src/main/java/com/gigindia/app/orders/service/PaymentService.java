@@ -7,6 +7,7 @@ import com.gigindia.app.common.exception.ResourceNotFoundException;
 import com.gigindia.app.common.exception.UnauthorizedException;
 import com.gigindia.app.orders.domain.EscrowStatus;
 import com.gigindia.app.orders.domain.GigOrder;
+import com.gigindia.app.orders.domain.OrderStatus;
 import com.gigindia.app.orders.domain.Payment;
 import com.gigindia.app.orders.domain.PaymentStatus;
 import com.gigindia.app.orders.dto.PaymentVerifyRequest;
@@ -21,6 +22,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -29,7 +31,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -48,6 +50,7 @@ import java.util.UUID;
 public class PaymentService {
 
     private static final String RAZORPAY_ORDERS_URL = "https://api.razorpay.com/v1/orders";
+    private static final String RAZORPAY_PAYMENTS_URL = "https://api.razorpay.com/v1/payments/";
     private static final String HMAC_SHA256 = "HmacSHA256";
 
     private final PaymentRepository paymentRepository;
@@ -63,37 +66,49 @@ public class PaymentService {
     public RazorpayOrderResponse createRazorpayOrder(Long orderId, Long clientId) {
         GigOrder order = orderService.getEntity(orderId);
         assertOrderClient(order, clientId);
+        assertRazorpayKeysConfigured();
 
-        paymentRepository.findByOrderId(orderId).ifPresent(p -> {
-            if (p.getStatus() == PaymentStatus.PAID) {
-                throw new ConflictException("This order has already been paid for");
-            }
-        });
+        if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
+            throw new ConflictException("Order is not awaiting payment");
+        }
 
-        long amountInPaise = order.getAmountInr().multiply(BigDecimal.valueOf(100)).longValueExact();
+        Payment existing = paymentRepository.findByOrderId(orderId).orElse(null);
+        if (existing != null && existing.getStatus() == PaymentStatus.PAID) {
+            throw new ConflictException("This order has already been paid for");
+        }
+
+        long amountInPaise = toPaise(order.getAmountInr());
 
         Map<String, Object> body = new HashMap<>();
         body.put("amount", amountInPaise);
         body.put("currency", "INR");
         body.put("receipt", "order_" + order.getId() + "_" + UUID.randomUUID().toString().substring(0, 8));
 
-        HttpHeaders headers = new HttpHeaders();
+        HttpHeaders headers = razorpayAuthHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBasicAuth(razorpayProperties.getKeyId(), razorpayProperties.getKeySecret());
 
-        JsonNode response = restTemplate.exchange(
-                RAZORPAY_ORDERS_URL, HttpMethod.POST, new HttpEntity<>(body, headers), JsonNode.class
-        ).getBody();
+        JsonNode response;
+        try {
+            response = restTemplate.exchange(
+                    RAZORPAY_ORDERS_URL, HttpMethod.POST, new HttpEntity<>(body, headers), JsonNode.class
+            ).getBody();
+        } catch (RestClientException ex) {
+            throw new BadRequestException("Razorpay order creation failed: " + ex.getMessage());
+        }
 
-        if (response == null || !response.has("id")) {
+        if (response == null || !response.hasNonNull("id")) {
             throw new BadRequestException("Razorpay order creation failed");
         }
         String razorpayOrderId = response.get("id").asString();
+        if (response.has("amount") && response.get("amount").asLong() != amountInPaise) {
+            throw new BadRequestException("Razorpay returned an unexpected order amount");
+        }
 
-        Payment payment = new Payment();
+        Payment payment = existing != null ? existing : new Payment();
         payment.setOrder(order);
         payment.setRazorpayOrderId(razorpayOrderId);
         payment.setAmountInr(order.getAmountInr());
+        payment.setCurrency("INR");
         payment.setStatus(PaymentStatus.CREATED);
         payment.setEscrowStatus(EscrowStatus.NOT_HELD);
         paymentRepository.save(payment);
@@ -135,9 +150,21 @@ public class PaymentService {
     public void verifyAndCapture(Long orderId, Long clientId, PaymentVerifyRequest request) {
         GigOrder order = orderService.getEntity(orderId);
         assertOrderClient(order, clientId);
+        assertRazorpayKeysConfigured();
 
         Payment payment = paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
+
+        if (payment.getStatus() == PaymentStatus.PAID) {
+            if (request.getRazorpayPaymentId().equals(payment.getRazorpayPaymentId())) {
+                return; // idempotent replay of same verified payment
+            }
+            throw new ConflictException("This order has already been paid for");
+        }
+
+        if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
+            throw new ConflictException("Order is not awaiting payment");
+        }
 
         if (!payment.getRazorpayOrderId().equals(request.getRazorpayOrderId())) {
             throw new BadRequestException("Razorpay order id mismatch");
@@ -146,10 +173,12 @@ public class PaymentService {
         String payload = request.getRazorpayOrderId() + "|" + request.getRazorpayPaymentId();
         String expectedSignature = hmacSha256Hex(payload, razorpayProperties.getKeySecret());
 
-        if (!expectedSignature.equals(request.getRazorpaySignature())) {
+        if (!constantTimeEquals(expectedSignature, request.getRazorpaySignature())) {
             payment.setStatus(PaymentStatus.FAILED);
             throw new BadRequestException("Payment signature verification failed");
         }
+
+        verifyRemotePaymentMatchesOrder(request.getRazorpayPaymentId(), payment);
 
         payment.setRazorpayPaymentId(request.getRazorpayPaymentId());
         payment.setRazorpaySignature(request.getRazorpaySignature());
@@ -157,6 +186,39 @@ public class PaymentService {
         payment.setEscrowStatus(EscrowStatus.HELD);
 
         orderService.markPlaced(orderId);
+    }
+
+    private void verifyRemotePaymentMatchesOrder(String razorpayPaymentId, Payment payment) {
+        JsonNode remotePayment;
+        try {
+            remotePayment = restTemplate.exchange(
+                    RAZORPAY_PAYMENTS_URL + razorpayPaymentId,
+                    HttpMethod.GET,
+                    new HttpEntity<>(razorpayAuthHeaders()),
+                    JsonNode.class
+            ).getBody();
+        } catch (RestClientException ex) {
+            throw new BadRequestException("Could not verify payment with Razorpay: " + ex.getMessage());
+        }
+
+        if (remotePayment == null) {
+            throw new BadRequestException("Empty payment response from Razorpay");
+        }
+        String remoteOrderId = remotePayment.path("order_id").asString("");
+        long remoteAmount = remotePayment.path("amount").asLong(-1L);
+        String remoteCurrency = remotePayment.path("currency").asString("");
+        String remoteStatus = remotePayment.path("status").asString("");
+
+        long expectedPaise = toPaise(payment.getAmountInr());
+        if (!payment.getRazorpayOrderId().equals(remoteOrderId)) {
+            throw new BadRequestException("Razorpay payment order_id mismatch");
+        }
+        if (remoteAmount != expectedPaise || !payment.getCurrency().equalsIgnoreCase(remoteCurrency)) {
+            throw new BadRequestException("Razorpay payment amount or currency mismatch");
+        }
+        if (!"captured".equalsIgnoreCase(remoteStatus) && !"authorized".equalsIgnoreCase(remoteStatus)) {
+            throw new BadRequestException("Razorpay payment is not captured (status=" + remoteStatus + ")");
+        }
     }
 
     /**
@@ -204,6 +266,30 @@ public class PaymentService {
                 .orElseThrow(() -> new ResourceNotFoundException("No payment record for order: " + orderId));
         payment.setEscrowStatus(EscrowStatus.RELEASED);
         // TODO (phase 2): trigger an actual RazorpayX payout to the freelancer's linked account.
+    }
+
+    private void assertRazorpayKeysConfigured() {
+        if (razorpayProperties.getKeyId() == null || razorpayProperties.getKeyId().isBlank()
+                || razorpayProperties.getKeySecret() == null || razorpayProperties.getKeySecret().isBlank()) {
+            throw new BadRequestException("Razorpay keys are not configured");
+        }
+    }
+
+    private HttpHeaders razorpayAuthHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBasicAuth(razorpayProperties.getKeyId(), razorpayProperties.getKeySecret());
+        return headers;
+    }
+
+    private long toPaise(BigDecimal amountInr) {
+        return amountInr.multiply(BigDecimal.valueOf(100)).longValueExact();
+    }
+
+    private boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
     private void assertOrderClient(GigOrder order, Long clientId) {
